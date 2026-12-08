@@ -354,7 +354,7 @@
   <pre class="snip">SU2Field&lt;T, NDim&gt; U(<span class="s">&quot;U&quot;</span>, toolBox);</pre>
   <p>A single $SU(2)$ link $U_i$ for fixed $i$, held as four reals $c_0\dots c_3$ with $U = c_0\mathbb{1} + i\,c_a\sigma_a$ and $\sum_a c_a^2 = 1$. unitarize() restores the constraint after accumulated rounding.</p>
   <p class="vocab-meta"><button type="button" class="tag" data-tag="SU2Field">SU2Field</button></p>
-  <p class="vocab-src"><a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/su2algebra/su2field.h#L37">su2field.h</a> · <code>ctest -R test-su2field</code></p>
+  <p class="vocab-src"><a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/su2algebra/su2field.h#L38">su2field.h</a> · <code>ctest -R test-su2field</code></p>
 </article>
 <article class="card vocab" id="op-SU2LieAlgebraField" data-name="su2liealgebrafield" data-tags="SU2Field">
   <h3><a href="#op-SU2LieAlgebraField">SU2LieAlgebraField</a></h3>
@@ -781,7 +781,7 @@ arg(r, t)</pre>
   <pre class="snip">dot(r, t)</pre>
   <p>Dot product of two vector expressions, $\sum_i a_i b_i$.</p>
   <p class="vocab-meta"><button type="button" class="tag" data-tag="Collection">Collection</button></p>
-  <p class="vocab-src"><a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/listoperators/vectordotter.h#L88">vectordotter.h</a></p>
+  <p class="vocab-src"><a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/listoperators/vectordotter.h#L81">vectordotter.h</a></p>
 </article>
 <article class="card vocab" id="op-doubletProjection" data-name="doubletprojection" data-tags="SU2Field">
   <h3><a href="#op-doubletProjection">doubletProjection</a></h3>
@@ -1000,14 +1000,14 @@ magneticFieldCtr(As)</pre>
   <pre class="snip">norm(r)</pre>
   <p>Euclidean norm of a vector expression, `sqrt(norm2(v))`.</p>
   <p class="vocab-meta"><button type="button" class="tag" data-tag="Collection">Collection</button></p>
-  <p class="vocab-src"><a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/listoperators/vectordotter.h#L100">vectordotter.h</a></p>
+  <p class="vocab-src"><a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/listoperators/vectordotter.h#L93">vectordotter.h</a></p>
 </article>
 <article class="card vocab" id="op-norm2" data-name="norm2" data-tags="ComplexField Collection SU2Doublet">
   <h3><a href="#op-norm2">norm2</a></h3>
   <pre class="snip">norm2(r)</pre>
   <p>Squared norm: the sum of the squares of the components. Defined for collections, complex fields and doublets.</p>
   <p class="vocab-meta"><button type="button" class="tag" data-tag="ComplexField">ComplexField</button><button type="button" class="tag" data-tag="Collection">Collection</button><button type="button" class="tag" data-tag="SU2Doublet">SU2Doublet</button></p>
-  <p class="vocab-src"><a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/complexalgebra/complexfieldmultiply.h#L90">complexfieldmultiply.h</a> · <a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/listoperators/norm.h#L23">norm.h</a> · <a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/listoperators/vectordotter.h#L90">vectordotter.h</a> · <a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/su2algebra/su2doubletdotter.h#L101">su2doubletdotter.h</a> · <code>ctest -R test-norm</code></p>
+  <p class="vocab-src"><a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/complexalgebra/complexfieldmultiply.h#L90">complexfieldmultiply.h</a> · <a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/listoperators/norm.h#L23">norm.h</a> · <a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/listoperators/vectordotter.h#L83">vectordotter.h</a> · <a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/su2algebra/su2doubletdotter.h#L101">su2doubletdotter.h</a> · <code>ctest -R test-norm</code></p>
 </article>
 <article class="card vocab" id="op-Number" data-name="number" data-tags="Number">
   <h3><a href="#op-Number">Number</a></h3>
@@ -1224,9 +1224,9 @@ projectRadially(instance, false)</pre>
 <article class="card vocab" id="op-SU2GroupWrap" data-name="su2groupwrap" data-tags="SU2Field">
   <h3><a href="#op-SU2GroupWrap">SU2GroupWrap</a></h3>
   <pre class="snip">SU2GroupWrap(c1, c2, c3)</pre>
-  <p>Builds a genuine group element from three components, recovering $c_0$ from the unitarity constraint $c_0^2+c_1^2+c_2^2+c_3^2=1$ so that $\det U = 1$ holds by construction.</p>
+  <p>Builds a genuine group element from three components, recovering $c_0$ from the unitarity constraint $c_0^2+c_1^2+c_2^2+c_3^2=1$ so that $\det U = 1$ holds by construction. Always gives $c_0 \geq 0$; to keep the sign of an existing element use toSU2.</p>
   <p class="vocab-meta"><button type="button" class="tag" data-tag="SU2Field">SU2Field</button></p>
-  <p class="vocab-src"><a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/su2algebra/su2groupwrapper.h#L114">su2groupwrapper.h</a></p>
+  <p class="vocab-src"><a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/su2algebra/su2groupwrapper.h#L120">su2groupwrapper.h</a></p>
 </article>
 <article class="card vocab" id="op-sweepBandWidth" data-name="sweepbandwidth" data-tags="Field">
   <h3><a href="#op-sweepBandWidth">sweepBandWidth</a></h3>
@@ -1252,9 +1252,9 @@ projectRadially(instance, false)</pre>
 <article class="card vocab" id="op-toSU2" data-name="tosu2" data-tags="SU2Field">
   <h3><a href="#op-toSU2">toSU2</a></h3>
   <pre class="snip">toSU2(r)</pre>
-  <p>Projects an SU(2)-valued expression onto the group by rebuilding it from its three vector components.</p>
+  <p>Projects an SU(2)-valued expression onto the group by normalizing all four components, $c_\mu \to c_\mu / |c|$. Keeps the sign of $c_0$.</p>
   <p class="vocab-meta"><button type="button" class="tag" data-tag="SU2Field">SU2Field</button></p>
-  <p class="vocab-src"><a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/su2algebra/su2groupwrapper.h#L123">su2groupwrapper.h</a></p>
+  <p class="vocab-src"><a href="https://github.com/cosmolattice/templat/blob/main/include/TempLat/lattice/algebra/su2algebra/su2groupwrapper.h#L168">su2groupwrapper.h</a></p>
 </article>
 <article class="card vocab" id="op-total" data-name="total" data-tags="Collection">
   <h3><a href="#op-total">total</a></h3>
