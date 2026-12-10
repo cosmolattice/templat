@@ -10,13 +10,13 @@
 ## Using TempLat in your project
 
 *Minimal requirements:* 
-- `CMake` version 3.16 or above
+- `CMake` version 3.22 or above (3.26 if HDF5 is built from source with `-DAUTOBUILD_HDF5=ON`)
 - `clang`, `g++` or another compiler with support for C++20
 
 To include TempLat in your project, you can directly add it in your `CMakeLists.txt`, which will automatically download and have TempLat built as part of your project:
 
 ```cmake
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.22)
 
 project(my_project LANGUAGES CXX)
 
