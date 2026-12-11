@@ -81,8 +81,9 @@ namespace TempLat
     device::IdxArray<NDim> offset{}; ///< offset of the hyperslab in the dataset, per dimension
     device::IdxArray<NDim> step{};   ///< coordinate stride between consecutive samples
 
-    /** @brief True when this rank writes nothing at all, which is legal: the transfer mode is
-     *  H5FD_MPIO_INDEPENDENT, so a rank may simply skip its H5Dwrite. */
+    /** @brief True when this rank writes nothing at all, which is legal: under the collective
+     *  transfer FileSaverHDF5::saveBlock uses, such a rank joins each H5Dwrite with an empty
+     *  selection. */
     bool isEmpty() const
     {
       for (size_t d = 0; d < NDim; ++d)
