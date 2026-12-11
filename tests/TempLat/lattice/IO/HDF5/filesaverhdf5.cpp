@@ -138,7 +138,7 @@ namespace TempLat
 
       FileSaverHDF5 saver;
       saver.create(testFile);
-      saver.saveRNGStateBinary(originalState, "rng_uniform", 0, 1);
+      saver.saveRNGStateBinary(originalState, "rng_uniform");
       saver.close();
 
       FileLoaderHDF5 loader;
@@ -167,7 +167,7 @@ namespace TempLat
 
       FileSaverHDF5 saver;
       saver.create(testFile);
-      saver.saveRNGStateBinary(originalState, "rng_gaussian", 0, 1);
+      saver.saveRNGStateBinary(originalState, "rng_gaussian");
       saver.close();
 
       FileLoaderHDF5 loader;
@@ -396,16 +396,14 @@ namespace TempLat
       }
     }
 
-    // Test 7: per-rank datasets with distinct values, gathered to rank 0 and written once. The
-    // slot index is deliberately NOT the communicator rank (it is reversed), so a gather that
-    // ordered rows by communicator rank would put every row in the wrong place.
+    // Test 7: per-rank datasets with distinct values, gathered to rank 0 and written once. Row r
+    // must hold rank r's value; every rank then reads back every row.
     {
       const int rank = commRank(), nRanks = commSize();
-      const int slot = nRanks - 1 - rank;
       const std::string file = "./FILE_perrank.h5";
 
       auto doubleOf = [](int s) { return 1000.0 + 0.25 * s; };
-      auto stringOf = [](int s) { return "state of slot " + std::to_string(s) + std::string(s + 1, 'x'); };
+      auto stringOf = [](int s) { return "state of rank " + std::to_string(s) + std::string(s + 1, 'x'); };
       auto rngOf = [](int s) {
         std::ostringstream oss;
         for (int i = 0; i < 313; ++i)
@@ -416,20 +414,20 @@ namespace TempLat
       {
         FileSaverHDF5 fs;
         fs.create(file);
-        fs.savePerRank(doubleOf(slot), "accept", slot, nRanks);
-        fs.savePerRank(stringOf(slot), "state", slot, nRanks);
-        fs.saveRNGStateBinary(rngOf(slot), "rng", slot, nRanks);
-        // Fallback: one more row than there are ranks, so gathering does not apply and every
-        // rank writes its own row as before. The extra row stays at its fill value.
-        fs.savePerRank(doubleOf(slot), "accept_padded", slot, nRanks + 1);
+        fs.savePerRank(doubleOf(rank), "accept");
+        fs.savePerRank(stringOf(rank), "state");
+        fs.saveRNGStateBinary(rngOf(rank), "rng");
         fs.close();
       }
       barrierAll();
 
-      bool ok = true, okString = true, okRng = true, okPadded = true;
+      bool ok = true, okString = true, okRng = true, okShape = true;
       {
         FileLoaderHDF5 fl;
         fl.open(file);
+        okShape = fl.getDatasetDims("accept") == std::vector<hsize_t>{(hsize_t)nRanks} &&
+                  fl.getDatasetDims("state") == std::vector<hsize_t>{(hsize_t)nRanks} &&
+                  fl.getDatasetDims("rng") == std::vector<hsize_t>{(hsize_t)nRanks, 313};
         for (int s = 0; s < nRanks; ++s) {
           double v = -1;
           fl.loadPerRank(v, "accept", s);
@@ -440,19 +438,75 @@ namespace TempLat
           std::string rng;
           fl.loadRNGStateBinary(rng, "rng", s);
           okRng = okRng && (rng == rngOf(s));
-          double p = -1;
-          fl.loadPerRank(p, "accept_padded", s);
-          okPadded = okPadded && (p == doubleOf(s));
         }
-        double last = -1;
-        fl.loadPerRank(last, "accept_padded", nRanks);
-        okPadded = okPadded && (last == 0.0);
         fl.close();
       }
-      tdd.verify(allRanks(ok), "savePerRank(double) puts every rank's value in its own slot");
-      tdd.verify(allRanks(okString), "savePerRank(string) puts every rank's string in its own slot");
+      tdd.verify(allRanks(okShape), "savePerRank sizes the dataset to the file communicator");
+      tdd.verify(allRanks(ok), "savePerRank(double) puts every rank's value in its own row");
+      tdd.verify(allRanks(okString), "savePerRank(string) puts every rank's string in its own row");
       tdd.verify(allRanks(okRng), "saveRNGStateBinary puts every rank's state in its own row");
-      tdd.verify(allRanks(okPadded), "The per-rank fallback (nRanks != communicator size) still round-trips");
+
+      // The deprecated (mpiRank, nRanks) overloads still work when the arguments match the
+      // communicator...
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+      {
+        FileSaverHDF5 fs;
+        fs.create(file);
+        fs.savePerRank(doubleOf(rank), "accept", rank, nRanks);
+        fs.savePerRank(stringOf(rank), "state", rank, nRanks);
+        fs.saveRNGStateBinary(rngOf(rank), "rng", rank, nRanks);
+        fs.close();
+      }
+      barrierAll();
+      bool okLegacy = true;
+      {
+        FileLoaderHDF5 fl;
+        fl.open(file);
+        for (int s = 0; s < nRanks; ++s) {
+          double v = -1;
+          fl.loadPerRank(v, "accept", s);
+          std::string str, rng;
+          fl.loadPerRank(str, "state", s);
+          fl.loadRNGStateBinary(rng, "rng", s);
+          okLegacy = okLegacy && (v == doubleOf(s)) && (str == stringOf(s)) && (rng == rngOf(s));
+        }
+        fl.close();
+      }
+      tdd.verify(allRanks(okLegacy), "The deprecated (mpiRank, nRanks) savers round-trip when they match the comm");
+
+      // ...and throw on every rank, rather than hang or misplace rows, when they do not. Only
+      // rank 0 lies, and its lie is a valid permutation of slots, so only the check catches it.
+      if (nRanks > 1) {
+        FileSaverHDF5 fs;
+        fs.create(file);
+        const int lie = (rank == 0) ? 1 : rank;
+        bool threwD = false, threwS = false, threwR = false;
+        try {
+          fs.savePerRank(doubleOf(rank), "accept_bad", lie, nRanks);
+        } catch (const PerRankRankMismatch &) {
+          threwD = true;
+        }
+        try {
+          fs.savePerRank(stringOf(rank), "state_bad", lie, nRanks);
+        } catch (const PerRankRankMismatch &) {
+          threwS = true;
+        }
+        try {
+          fs.saveRNGStateBinary(rngOf(rank), "rng_bad", rank, nRanks + 1);
+        } catch (const PerRankRankMismatch &) {
+          threwR = true;
+        }
+        fs.close();
+        tdd.verify(allRanks(threwD), "savePerRank(double) with a wrong mpiRank throws on every rank");
+        tdd.verify(allRanks(threwS), "savePerRank(string) with a wrong mpiRank throws on every rank");
+        tdd.verify(allRanks(threwR), "saveRNGStateBinary with a wrong nRanks throws on every rank");
+      }
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
       // A binary state whose length differs between ranks cannot describe one dataset shape.
       if (nRanks > 1) {
@@ -460,7 +514,7 @@ namespace TempLat
         fs.create(file);
         bool threw = false;
         try {
-          fs.saveRNGStateBinary(rank == 0 ? "1 2 3" : "1 2", "rng_bad", slot, nRanks);
+          fs.saveRNGStateBinary(rank == 0 ? "1 2 3" : "1 2", "rng_bad");
         } catch (const PerRankSizeMismatch &) {
           threw = true;
         }

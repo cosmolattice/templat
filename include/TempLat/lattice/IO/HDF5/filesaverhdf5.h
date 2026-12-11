@@ -35,6 +35,7 @@ namespace TempLat
   MakeException(StringIsTooLong);
   MakeException(InvalidSparseLimits);
   MakeException(PerRankSizeMismatch);
+  MakeException(PerRankRankMismatch);
 
   /** @brief A class which implements saving in pure HDF5.
    *
@@ -67,16 +68,7 @@ namespace TempLat
      *  collective), so the pattern is: all ranks create, `isRoot()` writes, e.g.
      *  `dataset.write(values, saver.isRoot())`.
      */
-    bool isRoot() const
-    {
-#ifdef HAVE_MPI
-      int rank = 0;
-      MPI_Comm_rank(mFile.getComm(), &rank);
-      return rank == 0;
-#else
-      return true;
-#endif
-    }
+    bool isRoot() const { return commRank() == 0; }
 
     template <typename R> void setLimits(R down, R up, R step, device::Idx NDim)
     {
@@ -293,15 +285,13 @@ namespace TempLat
      * @brief Save per-rank string data to a shared dataset (parallel HDF5 safe)
      * @param str The string to save
      * @param name Dataset name (shared across all ranks)
-     * @param mpiRank This rank's index
-     * @param nRanks Total number of MPI ranks
      *
-     * Creates a dataset of size [nRanks] whose element mpiRank holds this rank's string.
-     * Must be called by every rank of the file's communicator. When the mpiRank values form a
-     * permutation of 0..nRanks-1 over that communicator, the strings are gathered to its rank 0,
-     * which writes the whole dataset at once; otherwise each rank writes its own element.
+     * Creates a dataset of size [nRanks], nRanks the size of the file's communicator (see
+     * setComm), whose element r holds the string of rank r of that communicator. Must be called
+     * by every rank of the communicator: the strings are gathered to its rank 0, which writes the
+     * whole dataset at once.
      */
-    void savePerRank(const std::string &str, const std::string &name, int mpiRank, int nRanks)
+    void savePerRank(const std::string &str, const std::string &name)
     {
       constexpr size_t LargeStringLength = 16384;
 
@@ -317,43 +307,8 @@ namespace TempLat
       auto memtype = H5Tcopy(H5T_C_S1);
       H5Tset_size(memtype, LargeStringLength);
 
-      const auto plan = planPerRankGather(mpiRank, nRanks, 1, name);
+      writePerRankRows(name, memtype, buffer.data(), LargeStringLength, {});
 
-      // Create dataspace with nRanks elements (collective operation)
-      std::string fullName = "/" + name;
-      hsize_t dims[1] = {static_cast<hsize_t>(nRanks)};
-      auto filespace = H5Screate_simple(1, dims, nullptr);
-      auto dataset =
-          H5Dcreate2(mFile.getHandle(), fullName.c_str(), memtype, filespace, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
-
-      if (plan.gather) {
-        gatherRowsAndWrite(dataset, memtype, buffer.data(), LargeStringLength, plan);
-        H5Dclose(dataset);
-        H5Sclose(filespace);
-        H5Tclose(memtype);
-        return;
-      }
-
-      // Fallback: select hyperslab for this rank's element
-      hsize_t start[1] = {static_cast<hsize_t>(mpiRank)};
-      hsize_t count[1] = {1};
-      H5Sselect_hyperslab(filespace, H5S_SELECT_SET, start, nullptr, count, nullptr);
-
-      // Memory space for single element
-      hsize_t memDims[1] = {1};
-      auto memspace = H5Screate_simple(1, memDims, nullptr);
-
-      // Write with independent I/O (each rank writes its own element)
-      auto plist = H5Pcreate(H5P_DATASET_XFER);
-#ifdef HAVE_MPI
-      H5Pset_dxpl_mpio(plist, H5FD_MPIO_INDEPENDENT);
-#endif
-      H5Dwrite(dataset, memtype, memspace, filespace, plist, buffer.data());
-
-      H5Pclose(plist);
-      H5Sclose(memspace);
-      H5Dclose(dataset);
-      H5Sclose(filespace);
       H5Tclose(memtype);
     }
 
@@ -361,62 +316,26 @@ namespace TempLat
      * @brief Save per-rank double data to a shared dataset (parallel HDF5 safe)
      * @param value The value to save
      * @param name Dataset name (shared across all ranks)
-     * @param mpiRank This rank's index
-     * @param nRanks Total number of MPI ranks
      *
-     * Gathered to rank 0 of the file's communicator and written once, as for the string overload.
+     * Creates a dataset of size [nRanks] whose element r holds the value of rank r of the file's
+     * communicator; gathered to its rank 0 and written once, as for the string overload.
      */
-    void savePerRank(double value, const std::string &name, int mpiRank, int nRanks)
+    void savePerRank(double value, const std::string &name)
     {
-      const auto plan = planPerRankGather(mpiRank, nRanks, 1, name);
-
-      std::string fullName = "/" + name;
-      hsize_t dims[1] = {static_cast<hsize_t>(nRanks)};
-      auto filespace = H5Screate_simple(1, dims, nullptr);
-      auto dataset = H5Dcreate2(mFile.getHandle(), fullName.c_str(), H5T_NATIVE_DOUBLE, filespace, H5P_DEFAULT,
-                                H5P_DEFAULT, H5P_DEFAULT);
-
-      if (plan.gather) {
-        gatherRowsAndWrite(dataset, H5T_NATIVE_DOUBLE, &value, sizeof(double), plan);
-        H5Dclose(dataset);
-        H5Sclose(filespace);
-        return;
-      }
-
-      // Fallback: select hyperslab for this rank's element
-      hsize_t start[1] = {static_cast<hsize_t>(mpiRank)};
-      hsize_t count[1] = {1};
-      H5Sselect_hyperslab(filespace, H5S_SELECT_SET, start, nullptr, count, nullptr);
-
-      // Memory space for single element
-      hsize_t memDims[1] = {1};
-      auto memspace = H5Screate_simple(1, memDims, nullptr);
-
-      // Write with independent I/O
-      auto plist = H5Pcreate(H5P_DATASET_XFER);
-#ifdef HAVE_MPI
-      H5Pset_dxpl_mpio(plist, H5FD_MPIO_INDEPENDENT);
-#endif
-      H5Dwrite(dataset, H5T_NATIVE_DOUBLE, memspace, filespace, plist, &value);
-
-      H5Pclose(plist);
-      H5Sclose(memspace);
-      H5Dclose(dataset);
-      H5Sclose(filespace);
+      writePerRankRows(name, H5T_NATIVE_DOUBLE, &value, sizeof(double), {});
     }
 
     /**
      * @brief Save RNG state as binary uint64_t array (compact storage)
      * @param textState String from RandomUniform::saveState() or RandomGaussian::saveState()
      * @param name Dataset name
-     * @param mpiRank This rank's index
-     * @param nRanks Total number of MPI ranks
      *
-     * The dataset is {nRanks, k}, k the length of this rank's binary state, which must be the
-     * same on every rank (PerRankSizeMismatch otherwise). Rows are gathered to rank 0 of the
-     * file's communicator and written once, as for savePerRank.
+     * The dataset is {nRanks, k}, nRanks the size of the file's communicator and k the length of
+     * this rank's binary state, which must be the same on every rank (PerRankSizeMismatch, thrown
+     * on every rank, otherwise). Row r holds the state of rank r of the communicator. Rows are
+     * gathered to its rank 0 and written once, as for savePerRank.
      */
-    void saveRNGStateBinary(const std::string &textState, const std::string &name, int mpiRank, int nRanks)
+    void saveRNGStateBinary(const std::string &textState, const std::string &name)
     {
       std::vector<uint64_t> binaryState;
       std::istringstream iss(textState);
@@ -448,39 +367,41 @@ namespace TempLat
       }
 
       // Before the (collective) create, whose shape depends on the row length.
-      const auto plan = planPerRankGather(mpiRank, nRanks, binaryState.size(), name);
+      checkPerRankRowLength(binaryState.size(), sizeof(uint64_t), name);
 
-      std::string fullName = "/" + name;
-      hsize_t dims[2] = {static_cast<hsize_t>(nRanks), static_cast<hsize_t>(binaryState.size())};
-      auto filespace = H5Screate_simple(2, dims, nullptr);
-      auto dataset = H5Dcreate2(mFile.getHandle(), fullName.c_str(), H5T_NATIVE_UINT64, filespace, H5P_DEFAULT,
-                                H5P_DEFAULT, H5P_DEFAULT);
+      writePerRankRows(name, H5T_NATIVE_UINT64, binaryState.data(), binaryState.size() * sizeof(uint64_t),
+                       {static_cast<hsize_t>(binaryState.size())});
+    }
 
-      if (plan.gather) {
-        gatherRowsAndWrite(dataset, H5T_NATIVE_UINT64, binaryState.data(), binaryState.size() * sizeof(uint64_t),
-                           plan);
-        H5Dclose(dataset);
-        H5Sclose(filespace);
-        return;
-      }
+    /** @brief Deprecated: rank and size now come from the file's communicator.
+     *
+     *  Checks, collectively, that mpiRank and nRanks are this rank's index in and the size of the
+     *  file's communicator; throws PerRankRankMismatch on every rank otherwise. Then forwards to
+     *  savePerRank(str, name). */
+    [[deprecated("FileSaverHDF5::savePerRank(str, name, mpiRank, nRanks): rank and size now come from the file "
+                 "communicator (setComm); call savePerRank(str, name).")]]
+    void savePerRank(const std::string &str, const std::string &name, int mpiRank, int nRanks)
+    {
+      checkLegacyRankArgs("savePerRank", name, mpiRank, nRanks);
+      savePerRank(str, name);
+    }
 
-      hsize_t start[2] = {static_cast<hsize_t>(mpiRank), 0};
-      hsize_t count[2] = {1, static_cast<hsize_t>(binaryState.size())};
-      H5Sselect_hyperslab(filespace, H5S_SELECT_SET, start, nullptr, count, nullptr);
+    /** @brief Deprecated: see the string overload. Forwards to savePerRank(value, name). */
+    [[deprecated("FileSaverHDF5::savePerRank(value, name, mpiRank, nRanks): rank and size now come from the file "
+                 "communicator (setComm); call savePerRank(value, name).")]]
+    void savePerRank(double value, const std::string &name, int mpiRank, int nRanks)
+    {
+      checkLegacyRankArgs("savePerRank", name, mpiRank, nRanks);
+      savePerRank(value, name);
+    }
 
-      hsize_t memDims[1] = {static_cast<hsize_t>(binaryState.size())};
-      auto memspace = H5Screate_simple(1, memDims, nullptr);
-
-      auto plist = H5Pcreate(H5P_DATASET_XFER);
-#ifdef HAVE_MPI
-      H5Pset_dxpl_mpio(plist, H5FD_MPIO_INDEPENDENT);
-#endif
-      H5Dwrite(dataset, H5T_NATIVE_UINT64, memspace, filespace, plist, binaryState.data());
-
-      H5Pclose(plist);
-      H5Sclose(memspace);
-      H5Dclose(dataset);
-      H5Sclose(filespace);
+    /** @brief Deprecated: see savePerRank. Forwards to saveRNGStateBinary(textState, name). */
+    [[deprecated("FileSaverHDF5::saveRNGStateBinary(textState, name, mpiRank, nRanks): rank and size now come from "
+                 "the file communicator (setComm); call saveRNGStateBinary(textState, name).")]]
+    void saveRNGStateBinary(const std::string &textState, const std::string &name, int mpiRank, int nRanks)
+    {
+      checkLegacyRankArgs("saveRNGStateBinary", name, mpiRank, nRanks);
+      saveRNGStateBinary(textState, name);
     }
 
     HDF5Group createOrOpenGroup(const std::string &name) { return mFile.createOrOpenGroup(name); }
@@ -597,86 +518,110 @@ namespace TempLat
   private:
     /* Put all member variables and private methods here. These may change arbitrarily. */
 
-    /** @brief How the per-rank savers write: gathered to one writer, or one row per rank. */
-    struct PerRankGatherPlan {
-      bool gather = false;          ///< every row goes through rank 0 of the file's communicator
-      std::vector<int> slotOfRank; ///< dataset row of each communicator rank (when gather)
-    };
-
-    /** @brief Decide, on every rank alike, whether the per-rank rows can be gathered.
-     *
-     *  Collective over the file's communicator. Gathering applies when that communicator has
-     *  exactly nRanks ranks and their mpiRank arguments are a permutation of 0..nRanks-1 (the
-     *  slot is taken from the argument, not assumed to be the communicator rank). Otherwise the
-     *  caller falls back to each rank writing its own row, as before.
-     *
-     *  A row length that differs between ranks is an error either way: the dataset shape is
-     *  built from it, so the ranks would create different datasets. It throws on every rank.
-     */
-    PerRankGatherPlan planPerRankGather(int mpiRank, int nRanks, size_t rowLen, const std::string &name) const
+    /** @brief This rank's index in the file's communicator (0 without MPI). */
+    int commRank() const
     {
-      PerRankGatherPlan plan;
 #ifdef HAVE_MPI
-      MPI_Comm comm = mFile.getComm();
-      int commSize = 1;
-      MPI_Comm_size(comm, &commSize);
-
-      long long mine[2] = {mpiRank, static_cast<long long>(rowLen)};
-      std::vector<long long> all(2 * (size_t)commSize);
-      MPI_Allgather(mine, 2, MPI_LONG_LONG, all.data(), 2, MPI_LONG_LONG, comm);
-
-      for (int r = 0; r < commSize; ++r)
-        if (all[2 * r + 1] != all[1])
-          throw PerRankSizeMismatch("FileSaverHDF5: per-rank dataset '" + name + "' has a row of " +
-                                    std::to_string(all[2 * r + 1]) + " elements on rank " + std::to_string(r) +
-                                    " but " + std::to_string(all[1]) +
-                                    " on rank 0; every rank must save a row of the same length.");
-
-      if (commSize != nRanks) return plan;
-      std::vector<char> seen(nRanks, 0);
-      for (int r = 0; r < commSize; ++r) {
-        const long long slot = all[2 * r];
-        if (slot < 0 || slot >= nRanks || seen[slot]) return plan;
-        seen[slot] = 1;
-        plan.slotOfRank.push_back((int)slot);
-      }
-      plan.gather = true;
+      int rank = 0;
+      MPI_Comm_rank(mFile.getComm(), &rank);
+      return rank;
 #else
-      (void)mpiRank;
-      (void)nRanks;
-      (void)rowLen;
-      (void)name;
+      return 0;
 #endif
-      return plan;
     }
 
-    /** @brief Gather each rank's row to rank 0 of the file's communicator, which orders them by
-     *  slot and writes the whole dataset in one H5Dwrite; the other ranks do not write.
-     *  Collective over the communicator; only valid when plan.gather is true. */
-    void gatherRowsAndWrite(hid_t dataset, hid_t memtype, const void *row, size_t rowBytes,
-                            const PerRankGatherPlan &plan)
+    /** @brief The size of the file's communicator (1 without MPI). */
+    int commSize() const
     {
 #ifdef HAVE_MPI
-      if (rowBytes > (size_t)std::numeric_limits<int>::max())
-        throw PerRankSizeMismatch("FileSaverHDF5: per-rank row of " + std::to_string(rowBytes) +
-                                  " bytes is too large to gather.");
-      const bool root = isRoot();
-      const size_t n = plan.slotOfRank.size();
-      std::vector<char> gathered(root ? n * rowBytes : 0);
-      MPI_Gather(row, (int)rowBytes, MPI_BYTE, gathered.data(), (int)rowBytes, MPI_BYTE, 0, mFile.getComm());
-      if (!root || rowBytes == 0) return;
-
-      std::vector<char> ordered(n * rowBytes);
-      for (size_t r = 0; r < n; ++r)
-        std::memcpy(&ordered[(size_t)plan.slotOfRank[r] * rowBytes], &gathered[r * rowBytes], rowBytes);
-      H5Dwrite(dataset, memtype, H5S_ALL, H5S_ALL, H5P_DEFAULT, ordered.data());
+      int size = 1;
+      MPI_Comm_size(mFile.getComm(), &size);
+      return size;
 #else
-      (void)dataset;
-      (void)memtype;
-      (void)row;
-      (void)rowBytes;
-      (void)plan;
+      return 1;
 #endif
+    }
+
+    /** @brief Reject, on every rank alike, a per-rank row whose length differs between ranks.
+     *
+     *  Collective over the file's communicator. The dataset shape is built from the row length,
+     *  so ranks that disagree on it would create different datasets. Called before any HDF5
+     *  object is created, so a throw leaks nothing.
+     */
+    void checkPerRankRowLength(size_t rowLen, size_t elemBytes, const std::string &name) const
+    {
+#ifdef HAVE_MPI
+      const unsigned long long mine = rowLen;
+      unsigned long long lo = mine, hi = mine;
+      MPI_Allreduce(&mine, &lo, 1, MPI_UNSIGNED_LONG_LONG, MPI_MIN, mFile.getComm());
+      MPI_Allreduce(&mine, &hi, 1, MPI_UNSIGNED_LONG_LONG, MPI_MAX, mFile.getComm());
+      if (lo != hi)
+        throw PerRankSizeMismatch("FileSaverHDF5: per-rank dataset '" + name + "' has rows of " + std::to_string(lo) +
+                                  " to " + std::to_string(hi) + " elements across ranks (" + std::to_string(rowLen) +
+                                  " on rank " + std::to_string(commRank()) +
+                                  "); every rank must save a row of the same length.");
+      // The row length is now the same everywhere, so this throws on every rank or on none.
+      if (rowLen * elemBytes > (size_t)std::numeric_limits<int>::max())
+        throw PerRankSizeMismatch("FileSaverHDF5: per-rank row of dataset '" + name + "' is " +
+                                  std::to_string(rowLen * elemBytes) + " bytes, too large to gather.");
+#else
+      (void)rowLen;
+      (void)elemBytes;
+      (void)name;
+#endif
+    }
+
+    /** @brief Create the per-rank dataset {nRanks, rowShape...} and fill row r with rank r's row.
+     *
+     *  Collective over the file's communicator; nRanks is its size. Every rank's row is gathered,
+     *  in communicator-rank order, to its rank 0, which writes the whole dataset in one H5Dwrite;
+     *  the other ranks do not write. rowBytes must be the same on every rank (and fit an int): the
+     *  callers guarantee it, by construction or through checkPerRankRowLength. Does not throw.
+     */
+    void writePerRankRows(const std::string &name, hid_t memtype, const void *row, size_t rowBytes,
+                          const std::vector<hsize_t> &rowShape)
+    {
+      const int nRanks = commSize();
+      std::vector<hsize_t> dims{static_cast<hsize_t>(nRanks)};
+      dims.insert(dims.end(), rowShape.begin(), rowShape.end());
+
+      const std::string fullName = "/" + name;
+      auto filespace = H5Screate_simple((int)dims.size(), dims.data(), nullptr);
+      auto dataset =
+          H5Dcreate2(mFile.getHandle(), fullName.c_str(), memtype, filespace, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+
+#ifdef HAVE_MPI
+      const bool root = isRoot();
+      std::vector<char> gathered(root ? (size_t)nRanks * rowBytes : 0);
+      MPI_Gather(row, (int)rowBytes, MPI_BYTE, gathered.data(), (int)rowBytes, MPI_BYTE, 0, mFile.getComm());
+      if (root && rowBytes > 0) H5Dwrite(dataset, memtype, H5S_ALL, H5S_ALL, H5P_DEFAULT, gathered.data());
+#else
+      if (rowBytes > 0) H5Dwrite(dataset, memtype, H5S_ALL, H5S_ALL, H5P_DEFAULT, row);
+#endif
+
+      H5Dclose(dataset);
+      H5Sclose(filespace);
+    }
+
+    /** @brief Back the deprecated (mpiRank, nRanks) savers: those arguments must be this rank's
+     *  index in and the size of the file's communicator. Collective over it, so a mismatch on any
+     *  rank throws PerRankRankMismatch on every rank rather than leaving the others waiting. */
+    void checkLegacyRankArgs(const char *fn, const std::string &name, int mpiRank, int nRanks) const
+    {
+      const int rank = commRank(), size = commSize();
+      const int mine = (mpiRank != rank || nRanks != size) ? 1 : 0;
+      int any = mine;
+#ifdef HAVE_MPI
+      MPI_Allreduce(&mine, &any, 1, MPI_INT, MPI_MAX, mFile.getComm());
+#endif
+      if (any)
+        throw PerRankRankMismatch(std::string("FileSaverHDF5::") + fn + "('" + name + "', mpiRank, nRanks): " +
+                                  "rank and size come from the file communicator (setComm), and the arguments must "
+                                  "match it on every rank. This rank passed mpiRank=" + std::to_string(mpiRank) +
+                                  ", nRanks=" + std::to_string(nRanks) + " for communicator rank " +
+                                  std::to_string(rank) + " of " + std::to_string(size) +
+                                  (mine ? "." : " (fine here; another rank mismatched).") +
+                                  " Call the overload without mpiRank/nRanks.");
     }
 
     /** @brief Reject sparse limits that describe no dataset, before one is created for them.
