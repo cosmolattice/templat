@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <sstream>
 #include <vector>
 #include "TempLat/util/prettytostring.h"
@@ -33,6 +34,7 @@ namespace TempLat
 {
   MakeException(StringIsTooLong);
   MakeException(InvalidSparseLimits);
+  MakeException(PerRankSizeMismatch);
 
   /** @brief A class which implements saving in pure HDF5.
    *
@@ -57,6 +59,15 @@ namespace TempLat
 
     void close() { mFile.close(); }
     void reset() { this->close(); }
+
+    /** @brief True on rank 0 of the file's communicator (see setComm), and always without MPI.
+     *
+     *  Replicated data -- scalars, parameters, any array every rank holds identically -- is
+     *  written by this rank only. Datasets must still be created on every rank (creation is
+     *  collective), so the pattern is: all ranks create, `isRoot()` writes, e.g.
+     *  `dataset.write(values, saver.isRoot())`.
+     */
+    bool isRoot() const { return commRank() == 0; }
 
     template <typename R> void setLimits(R down, R up, R step, device::Idx NDim)
     {
@@ -114,7 +125,8 @@ namespace TempLat
       // Create dataset and write directly with H5Dwrite using proper string type
       mDataset = mFile.createDataset<const char *>("Parameters", std::vector<hsize_t>(1, parStr.size()));
       HDF5Type<const char *> strtype;
-      H5Dwrite(mDataset, strtype.type, H5S_ALL, H5S_ALL, H5P_DEFAULT, stringData.data());
+      // Replicated on every rank: one writer is enough (see isRoot).
+      if (isRoot()) H5Dwrite(mDataset, strtype.type, H5S_ALL, H5S_ALL, H5P_DEFAULT, stringData.data());
       strtype.close();
       mDataset.close();
     }
@@ -176,7 +188,8 @@ namespace TempLat
       mDataset = mFile.createDataset<vType>(name, std::vector<hsize_t>(1, 1));
       // writeElement takes the value by value and passes &data to H5Dwrite itself; passing &t here would
       // deduce T = R* and store the pointer's address bits instead of the scalar.
-      mDataset.writeElement(t, std::vector<hsize_t>(1, 0));
+      // Replicated on every rank: one writer is enough (see isRoot).
+      if (isRoot()) mDataset.writeElement(t, std::vector<hsize_t>(1, 0));
       mDataset.close();
     }
 
@@ -196,7 +209,8 @@ namespace TempLat
       auto dataset = H5Dcreate2(mFile.getHandle(), fullName.c_str(), H5T_NATIVE_DOUBLE, dataspace, H5P_DEFAULT,
                                 H5P_DEFAULT, H5P_DEFAULT);
 
-      H5Dwrite(dataset, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, &value);
+      // Replicated on every rank: one writer is enough (see isRoot).
+      if (isRoot()) H5Dwrite(dataset, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, &value);
 
       H5Dclose(dataset);
       H5Sclose(dataspace);
@@ -207,10 +221,11 @@ namespace TempLat
      * @param value The value to save
      * @param name Dataset name
      *
-     * Rank-independent counterpart to savePerRank: every rank writes the same
-     * value to a single-element dataset. Used for replicated checkpoint state
-     * (RNG generation counters, aggregated acceptance totals) so that a
-     * checkpoint can be reloaded under any MPI decomposition.
+     * Rank-independent counterpart to savePerRank: every rank passes the same
+     * value, and rank 0 of the file's communicator writes it to a single-element
+     * dataset. Used for replicated checkpoint state (RNG generation counters,
+     * aggregated acceptance totals) so that a checkpoint can be reloaded under
+     * any MPI decomposition.
      */
     void saveScalarU64(uint64_t value, const std::string &name)
     {
@@ -220,7 +235,8 @@ namespace TempLat
       auto dataset = H5Dcreate2(mFile.getHandle(), fullName.c_str(), H5T_NATIVE_UINT64, dataspace, H5P_DEFAULT,
                                 H5P_DEFAULT, H5P_DEFAULT);
 
-      H5Dwrite(dataset, H5T_NATIVE_UINT64, H5S_ALL, H5S_ALL, H5P_DEFAULT, &value);
+      // Replicated on every rank: one writer is enough (see isRoot).
+      if (isRoot()) H5Dwrite(dataset, H5T_NATIVE_UINT64, H5S_ALL, H5S_ALL, H5P_DEFAULT, &value);
 
       H5Dclose(dataset);
       H5Sclose(dataspace);
@@ -256,7 +272,8 @@ namespace TempLat
       auto dataset =
           H5Dcreate2(mFile.getHandle(), fullName.c_str(), memtype, dataspace, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
 
-      H5Dwrite(dataset, memtype, H5S_ALL, H5S_ALL, H5P_DEFAULT, buffer.data());
+      // Replicated on every rank: one writer is enough (see isRoot).
+      if (isRoot()) H5Dwrite(dataset, memtype, H5S_ALL, H5S_ALL, H5P_DEFAULT, buffer.data());
 
       H5Dclose(dataset);
       H5Sclose(dataspace);
@@ -267,13 +284,13 @@ namespace TempLat
      * @brief Save per-rank string data to a shared dataset (parallel HDF5 safe)
      * @param str The string to save
      * @param name Dataset name (shared across all ranks)
-     * @param mpiRank This rank's index
-     * @param nRanks Total number of MPI ranks
      *
-     * Creates a dataset of size [nRanks] where each rank writes to its element.
-     * This is parallel HDF5 safe - all ranks participate in collective operations.
+     * Creates a dataset of size [nRanks], nRanks the size of the file's communicator (see
+     * setComm), whose element r holds the string of rank r of that communicator. Must be called
+     * by every rank of the communicator: the strings are gathered to its rank 0, which writes the
+     * whole dataset at once.
      */
-    void savePerRank(const std::string &str, const std::string &name, int mpiRank, int nRanks)
+    void savePerRank(const std::string &str, const std::string &name)
     {
       constexpr size_t LargeStringLength = 16384;
 
@@ -289,33 +306,8 @@ namespace TempLat
       auto memtype = H5Tcopy(H5T_C_S1);
       H5Tset_size(memtype, LargeStringLength);
 
-      // Create dataspace with nRanks elements (collective operation)
-      std::string fullName = "/" + name;
-      hsize_t dims[1] = {static_cast<hsize_t>(nRanks)};
-      auto filespace = H5Screate_simple(1, dims, nullptr);
-      auto dataset =
-          H5Dcreate2(mFile.getHandle(), fullName.c_str(), memtype, filespace, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+      writePerRankRows(name, memtype, buffer.data(), LargeStringLength, {});
 
-      // Select hyperslab for this rank's element
-      hsize_t start[1] = {static_cast<hsize_t>(mpiRank)};
-      hsize_t count[1] = {1};
-      H5Sselect_hyperslab(filespace, H5S_SELECT_SET, start, nullptr, count, nullptr);
-
-      // Memory space for single element
-      hsize_t memDims[1] = {1};
-      auto memspace = H5Screate_simple(1, memDims, nullptr);
-
-      // Write with independent I/O (each rank writes its own element)
-      auto plist = H5Pcreate(H5P_DATASET_XFER);
-#ifdef HAVE_MPI
-      H5Pset_dxpl_mpio(plist, H5FD_MPIO_INDEPENDENT);
-#endif
-      H5Dwrite(dataset, memtype, memspace, filespace, plist, buffer.data());
-
-      H5Pclose(plist);
-      H5Sclose(memspace);
-      H5Dclose(dataset);
-      H5Sclose(filespace);
       H5Tclose(memtype);
     }
 
@@ -323,47 +315,26 @@ namespace TempLat
      * @brief Save per-rank double data to a shared dataset (parallel HDF5 safe)
      * @param value The value to save
      * @param name Dataset name (shared across all ranks)
-     * @param mpiRank This rank's index
-     * @param nRanks Total number of MPI ranks
+     *
+     * Creates a dataset of size [nRanks] whose element r holds the value of rank r of the file's
+     * communicator; gathered to its rank 0 and written once, as for the string overload.
      */
-    void savePerRank(double value, const std::string &name, int mpiRank, int nRanks)
+    void savePerRank(double value, const std::string &name)
     {
-      std::string fullName = "/" + name;
-      hsize_t dims[1] = {static_cast<hsize_t>(nRanks)};
-      auto filespace = H5Screate_simple(1, dims, nullptr);
-      auto dataset = H5Dcreate2(mFile.getHandle(), fullName.c_str(), H5T_NATIVE_DOUBLE, filespace, H5P_DEFAULT,
-                                H5P_DEFAULT, H5P_DEFAULT);
-
-      // Select hyperslab for this rank's element
-      hsize_t start[1] = {static_cast<hsize_t>(mpiRank)};
-      hsize_t count[1] = {1};
-      H5Sselect_hyperslab(filespace, H5S_SELECT_SET, start, nullptr, count, nullptr);
-
-      // Memory space for single element
-      hsize_t memDims[1] = {1};
-      auto memspace = H5Screate_simple(1, memDims, nullptr);
-
-      // Write with independent I/O
-      auto plist = H5Pcreate(H5P_DATASET_XFER);
-#ifdef HAVE_MPI
-      H5Pset_dxpl_mpio(plist, H5FD_MPIO_INDEPENDENT);
-#endif
-      H5Dwrite(dataset, H5T_NATIVE_DOUBLE, memspace, filespace, plist, &value);
-
-      H5Pclose(plist);
-      H5Sclose(memspace);
-      H5Dclose(dataset);
-      H5Sclose(filespace);
+      writePerRankRows(name, H5T_NATIVE_DOUBLE, &value, sizeof(double), {});
     }
 
     /**
      * @brief Save RNG state as binary uint64_t array (compact storage)
      * @param textState String from RandomUniform::saveState() or RandomGaussian::saveState()
      * @param name Dataset name
-     * @param mpiRank This rank's index
-     * @param nRanks Total number of MPI ranks
+     *
+     * The dataset is {nRanks, k}, nRanks the size of the file's communicator and k the length of
+     * this rank's binary state, which must be the same on every rank (PerRankSizeMismatch, thrown
+     * on every rank, otherwise). Row r holds the state of rank r of the communicator. Rows are
+     * gathered to its rank 0 and written once, as for savePerRank.
      */
-    void saveRNGStateBinary(const std::string &textState, const std::string &name, int mpiRank, int nRanks)
+    void saveRNGStateBinary(const std::string &textState, const std::string &name)
     {
       std::vector<uint64_t> binaryState;
       std::istringstream iss(textState);
@@ -394,29 +365,11 @@ namespace TempLat
         }
       }
 
-      std::string fullName = "/" + name;
-      hsize_t dims[2] = {static_cast<hsize_t>(nRanks), static_cast<hsize_t>(binaryState.size())};
-      auto filespace = H5Screate_simple(2, dims, nullptr);
-      auto dataset = H5Dcreate2(mFile.getHandle(), fullName.c_str(), H5T_NATIVE_UINT64, filespace, H5P_DEFAULT,
-                                H5P_DEFAULT, H5P_DEFAULT);
+      // Before the (collective) create, whose shape depends on the row length.
+      checkPerRankRowLength(binaryState.size(), sizeof(uint64_t), name);
 
-      hsize_t start[2] = {static_cast<hsize_t>(mpiRank), 0};
-      hsize_t count[2] = {1, static_cast<hsize_t>(binaryState.size())};
-      H5Sselect_hyperslab(filespace, H5S_SELECT_SET, start, nullptr, count, nullptr);
-
-      hsize_t memDims[1] = {static_cast<hsize_t>(binaryState.size())};
-      auto memspace = H5Screate_simple(1, memDims, nullptr);
-
-      auto plist = H5Pcreate(H5P_DATASET_XFER);
-#ifdef HAVE_MPI
-      H5Pset_dxpl_mpio(plist, H5FD_MPIO_INDEPENDENT);
-#endif
-      H5Dwrite(dataset, H5T_NATIVE_UINT64, memspace, filespace, plist, binaryState.data());
-
-      H5Pclose(plist);
-      H5Sclose(memspace);
-      H5Dclose(dataset);
-      H5Sclose(filespace);
+      writePerRankRows(name, H5T_NATIVE_UINT64, binaryState.data(), binaryState.size() * sizeof(uint64_t),
+                       {static_cast<hsize_t>(binaryState.size())});
     }
 
     HDF5Group createOrOpenGroup(const std::string &name) { return mFile.createOrOpenGroup(name); }
@@ -428,6 +381,12 @@ namespace TempLat
      *  it into one contiguous buffer and hand that to HDF5 in one call, instead of walking the
      *  first NDim-1 dimensions and writing one rod at a time: a 64^3 snapshot with 19 datasets
      *  used to cost 19*64*64 = 77824 independent 512-byte MPI-IO writes.
+     *
+     *  The writes are collective (HDF5Dataset::writeSlicesCollective): independent strided writes
+     *  from many nodes into one file serialise on file-system locks. Collective I/O requires every
+     *  rank of the file's communicator to make the same number of H5Dwrite calls, so a rank that
+     *  owns nothing of the saved window (possible with setLimits), or needs fewer staging chunks
+     *  than another, pads with empty writes up to the largest chunk count of any rank.
      *
      *  Public because nvcc's extended-lambda restrictions do not allow the DEVICE_LAMBDA below to
      *  live in a private member function.
@@ -442,18 +401,10 @@ namespace TempLat
                                                       toolBox->mLayouts.getConfigSpaceSizes(),  // Local mpi sizes.
                                                       toolBox->mNGridPointsVec, sparsesave, mdown, mup, mstep,
                                                       sparsesizes);
-      // Nothing of this rank's subdomain is inside the saved window. The transfer mode is
-      // H5FD_MPIO_INDEPENDENT, so skipping the write entirely is legal -- and is exactly what the
-      // old recursion did, by never reaching writeSlices.
-      if (geo.isEmpty()) return;
-
-      const auto mLayout = toolBox->mLayouts.getConfigSpaceLayout();
-
-      // Where the first saved coordinate of each dimension lives in local memory. The mapping is
-      // coord - localStart + nGhosts, affine with slope 1, so the i-th sample along dimension d
-      // sits at memFirst[d] + i * step[d].
-      device::IdxArray<NDim> memFirst = geo.first;
-      device::apply([&](auto... idx) { mLayout.putMemoryIndexFromSpatialLocationInto(memFirst, idx...); }, memFirst);
+      // An empty geometry (nothing of this rank's subdomain is inside the saved window) has no
+      // meaningful first coordinate, so nothing below may be derived from it: such a rank stages
+      // nothing and only joins the collective writes with an empty selection.
+      const bool empty = geo.isEmpty();
 
       // Row-major strides of the staging buffer, matching the C ordering H5Screate_simple assumes.
       // Only the dimension-0 extent is chunked below, and no stride depends on it.
@@ -470,10 +421,35 @@ namespace TempLat
       const device::Idx maxSlices =
           std::max<device::Idx>(1, (device::Idx)(mStagingBudgetBytes / std::max<size_t>(1, sliceElems * sizeof(vType))));
 
+      const long long localChunks = empty ? 0 : (long long)((geo.count[0] + maxSlices - 1) / maxSlices);
+      long long nChunks = localChunks;
+#ifdef HAVE_MPI
+      // Before any write: every rank must issue the same number of collective H5Dwrite calls.
+      MPI_Allreduce(&localChunks, &nChunks, 1, MPI_LONG_LONG, MPI_MAX, mFile.getComm());
+#endif
+
+      // Where the first saved coordinate of each dimension lives in local memory. The mapping is
+      // coord - localStart + nGhosts, affine with slope 1, so the i-th sample along dimension d
+      // sits at memFirst[d] + i * step[d].
+      device::IdxArray<NDim> memFirst = geo.first;
+      if (!empty) {
+        const auto mLayout = toolBox->mLayouts.getConfigSpaceLayout();
+        device::apply([&](auto... idx) { mLayout.putMemoryIndexFromSpatialLocationInto(memFirst, idx...); },
+                      memFirst);
+      }
+
       const device::IdxArray<NDim> starts{}; // foreach's third argument is an EXTENT, not a stop.
       const device::IdxArray<NDim> stepMem = geo.step;
 
-      for (device::Idx c0 = 0; c0 < geo.count[0]; c0 += maxSlices) {
+      for (long long chunk = 0; chunk < nChunks; ++chunk) {
+        if (chunk >= localChunks) {
+          // This rank is done (or never had anything): take part in the collective write with
+          // an empty selection.
+          mDataset.writeSlicesCollective(std::vector<vType>{}, geo.count, geo.offset, false);
+          continue;
+        }
+
+        const device::Idx c0 = (device::Idx)chunk * maxSlices;
         const device::Idx n0 = std::min(maxSlices, geo.count[0] - c0);
 
         device::IdxArray<NDim> extents = geo.count;
@@ -503,12 +479,97 @@ namespace TempLat
         std::vector<vType> host(nElems);
         device::memory::copyDeviceToHost(device_buf, host.data());
 
-        mDataset.writeSlices(host, extents, offsets);
+        mDataset.writeSlicesCollective(host, extents, offsets, true);
       }
     }
 
   private:
     /* Put all member variables and private methods here. These may change arbitrarily. */
+
+    /** @brief This rank's index in the file's communicator (0 without MPI). */
+    int commRank() const
+    {
+#ifdef HAVE_MPI
+      int rank = 0;
+      MPI_Comm_rank(mFile.getComm(), &rank);
+      return rank;
+#else
+      return 0;
+#endif
+    }
+
+    /** @brief The size of the file's communicator (1 without MPI). */
+    int commSize() const
+    {
+#ifdef HAVE_MPI
+      int size = 1;
+      MPI_Comm_size(mFile.getComm(), &size);
+      return size;
+#else
+      return 1;
+#endif
+    }
+
+    /** @brief Reject, on every rank alike, a per-rank row whose length differs between ranks.
+     *
+     *  Collective over the file's communicator. The dataset shape is built from the row length,
+     *  so ranks that disagree on it would create different datasets. Called before any HDF5
+     *  object is created, so a throw leaks nothing.
+     */
+    void checkPerRankRowLength(size_t rowLen, size_t elemBytes, const std::string &name) const
+    {
+#ifdef HAVE_MPI
+      const unsigned long long mine = rowLen;
+      unsigned long long lo = mine, hi = mine;
+      MPI_Allreduce(&mine, &lo, 1, MPI_UNSIGNED_LONG_LONG, MPI_MIN, mFile.getComm());
+      MPI_Allreduce(&mine, &hi, 1, MPI_UNSIGNED_LONG_LONG, MPI_MAX, mFile.getComm());
+      if (lo != hi)
+        throw PerRankSizeMismatch("FileSaverHDF5: per-rank dataset '" + name + "' has rows of " + std::to_string(lo) +
+                                  " to " + std::to_string(hi) + " elements across ranks (" + std::to_string(rowLen) +
+                                  " on rank " + std::to_string(commRank()) +
+                                  "); every rank must save a row of the same length.");
+      // The row length is now the same everywhere, so this throws on every rank or on none.
+      if (rowLen * elemBytes > (size_t)std::numeric_limits<int>::max())
+        throw PerRankSizeMismatch("FileSaverHDF5: per-rank row of dataset '" + name + "' is " +
+                                  std::to_string(rowLen * elemBytes) + " bytes, too large to gather.");
+#else
+      (void)rowLen;
+      (void)elemBytes;
+      (void)name;
+#endif
+    }
+
+    /** @brief Create the per-rank dataset {nRanks, rowShape...} and fill row r with rank r's row.
+     *
+     *  Collective over the file's communicator; nRanks is its size. Every rank's row is gathered,
+     *  in communicator-rank order, to its rank 0, which writes the whole dataset in one H5Dwrite;
+     *  the other ranks do not write. rowBytes must be the same on every rank (and fit an int): the
+     *  callers guarantee it, by construction or through checkPerRankRowLength. Does not throw.
+     */
+    void writePerRankRows(const std::string &name, hid_t memtype, const void *row, size_t rowBytes,
+                          const std::vector<hsize_t> &rowShape)
+    {
+      const int nRanks = commSize();
+      std::vector<hsize_t> dims{static_cast<hsize_t>(nRanks)};
+      dims.insert(dims.end(), rowShape.begin(), rowShape.end());
+
+      const std::string fullName = "/" + name;
+      auto filespace = H5Screate_simple((int)dims.size(), dims.data(), nullptr);
+      auto dataset =
+          H5Dcreate2(mFile.getHandle(), fullName.c_str(), memtype, filespace, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+
+#ifdef HAVE_MPI
+      const bool root = isRoot();
+      std::vector<char> gathered(root ? (size_t)nRanks * rowBytes : 0);
+      MPI_Gather(row, (int)rowBytes, MPI_BYTE, gathered.data(), (int)rowBytes, MPI_BYTE, 0, mFile.getComm());
+      if (root && rowBytes > 0) H5Dwrite(dataset, memtype, H5S_ALL, H5S_ALL, H5P_DEFAULT, gathered.data());
+#else
+      if (rowBytes > 0) H5Dwrite(dataset, memtype, H5S_ALL, H5S_ALL, H5P_DEFAULT, row);
+#endif
+
+      H5Dclose(dataset);
+      H5Sclose(filespace);
+    }
 
     /** @brief Reject sparse limits that describe no dataset, before one is created for them.
      *

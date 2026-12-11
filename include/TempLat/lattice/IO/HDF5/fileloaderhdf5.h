@@ -166,7 +166,7 @@ namespace TempLat
      * @param values Output: resized to the dataset extent
      * @param name Dataset name
      *
-     * loadPerRank reads only this rank's element. This reads the whole array,
+     * loadPerRank reads one row. This reads the whole array,
      * which is what a rank-count change needs in order to re-aggregate
      * per-rank acceptance counters written by a differently sized run.
      */
@@ -227,11 +227,13 @@ namespace TempLat
      * @brief Load per-rank string data from a shared dataset (parallel HDF5 safe)
      * @param str String to load into
      * @param name Dataset name (shared across all ranks)
-     * @param mpiRank This rank's index
+     * @param row Row of the [nRows] dataset to read; any rank may read any row
      *
-     * Reads from a dataset of size [nRanks] where each rank reads its element.
+     * Reads element `row` of a dataset of size [nRows], as written by FileSaverHDF5::savePerRank
+     * (row r = rank r of the saving communicator). Usually a rank reads its own row, but not
+     * necessarily, e.g. when restarting on a different number of ranks.
      */
-    void loadPerRank(std::string &str, const std::string &name, int mpiRank)
+    void loadPerRank(std::string &str, const std::string &name, int row)
     {
       constexpr size_t LargeStringLength = 16384;
 
@@ -246,9 +248,9 @@ namespace TempLat
       auto memtype = H5Tcopy(H5T_C_S1);
       H5Tset_size(memtype, typeSize);
 
-      // Select hyperslab for this rank's element
+      // Select hyperslab for the requested row
       auto filespace = H5Dget_space(dataset);
-      hsize_t start[1] = {static_cast<hsize_t>(mpiRank)};
+      hsize_t start[1] = {static_cast<hsize_t>(row)};
       hsize_t count[1] = {1};
       H5Sselect_hyperslab(filespace, H5S_SELECT_SET, start, nullptr, count, nullptr);
 
@@ -277,16 +279,16 @@ namespace TempLat
      * @brief Load per-rank double data from a shared dataset (parallel HDF5 safe)
      * @param value The value to load into
      * @param name Dataset name (shared across all ranks)
-     * @param mpiRank This rank's index
+     * @param row Row of the [nRows] dataset to read; any rank may read any row
      */
-    void loadPerRank(double &value, const std::string &name, int mpiRank)
+    void loadPerRank(double &value, const std::string &name, int row)
     {
       std::string fullName = "/" + name;
       auto dataset = H5Dopen2(mFile.getHandle(), fullName.c_str(), H5P_DEFAULT);
 
-      // Select hyperslab for this rank's element
+      // Select hyperslab for the requested row
       auto filespace = H5Dget_space(dataset);
-      hsize_t start[1] = {static_cast<hsize_t>(mpiRank)};
+      hsize_t start[1] = {static_cast<hsize_t>(row)};
       hsize_t count[1] = {1};
       H5Sselect_hyperslab(filespace, H5S_SELECT_SET, start, nullptr, count, nullptr);
 
@@ -311,9 +313,9 @@ namespace TempLat
      * @brief Load RNG state from binary uint64_t array and reconstruct text string
      * @param textState Output: reconstructed text state for loadState()
      * @param name Dataset name
-     * @param mpiRank This rank's index
+     * @param row Row of the [nRows, k] dataset to read; any rank may read any row
      */
-    void loadRNGStateBinary(std::string &textState, const std::string &name, int mpiRank)
+    void loadRNGStateBinary(std::string &textState, const std::string &name, int row)
     {
       std::string fullName = "/" + name;
       auto dataset = H5Dopen2(mFile.getHandle(), fullName.c_str(), H5P_DEFAULT);
@@ -323,7 +325,7 @@ namespace TempLat
       H5Sget_simple_extent_dims(filespace, dims, nullptr);
       size_t stateSize = dims[1];
 
-      hsize_t start[2] = {static_cast<hsize_t>(mpiRank), 0};
+      hsize_t start[2] = {static_cast<hsize_t>(row), 0};
       hsize_t count[2] = {1, stateSize};
       H5Sselect_hyperslab(filespace, H5S_SELECT_SET, start, nullptr, count, nullptr);
 
