@@ -35,7 +35,6 @@ namespace TempLat
   MakeException(StringIsTooLong);
   MakeException(InvalidSparseLimits);
   MakeException(PerRankSizeMismatch);
-  MakeException(PerRankRankMismatch);
 
   /** @brief A class which implements saving in pure HDF5.
    *
@@ -373,37 +372,6 @@ namespace TempLat
                        {static_cast<hsize_t>(binaryState.size())});
     }
 
-    /** @brief Deprecated: rank and size now come from the file's communicator.
-     *
-     *  Checks, collectively, that mpiRank and nRanks are this rank's index in and the size of the
-     *  file's communicator; throws PerRankRankMismatch on every rank otherwise. Then forwards to
-     *  savePerRank(str, name). */
-    [[deprecated("FileSaverHDF5::savePerRank(str, name, mpiRank, nRanks): rank and size now come from the file "
-                 "communicator (setComm); call savePerRank(str, name).")]]
-    void savePerRank(const std::string &str, const std::string &name, int mpiRank, int nRanks)
-    {
-      checkLegacyRankArgs("savePerRank", name, mpiRank, nRanks);
-      savePerRank(str, name);
-    }
-
-    /** @brief Deprecated: see the string overload. Forwards to savePerRank(value, name). */
-    [[deprecated("FileSaverHDF5::savePerRank(value, name, mpiRank, nRanks): rank and size now come from the file "
-                 "communicator (setComm); call savePerRank(value, name).")]]
-    void savePerRank(double value, const std::string &name, int mpiRank, int nRanks)
-    {
-      checkLegacyRankArgs("savePerRank", name, mpiRank, nRanks);
-      savePerRank(value, name);
-    }
-
-    /** @brief Deprecated: see savePerRank. Forwards to saveRNGStateBinary(textState, name). */
-    [[deprecated("FileSaverHDF5::saveRNGStateBinary(textState, name, mpiRank, nRanks): rank and size now come from "
-                 "the file communicator (setComm); call saveRNGStateBinary(textState, name).")]]
-    void saveRNGStateBinary(const std::string &textState, const std::string &name, int mpiRank, int nRanks)
-    {
-      checkLegacyRankArgs("saveRNGStateBinary", name, mpiRank, nRanks);
-      saveRNGStateBinary(textState, name);
-    }
-
     HDF5Group createOrOpenGroup(const std::string &name) { return mFile.createOrOpenGroup(name); }
 
     /** @brief Save the block of the dataset this rank owns, with ONE H5Dwrite per chunk.
@@ -601,27 +569,6 @@ namespace TempLat
 
       H5Dclose(dataset);
       H5Sclose(filespace);
-    }
-
-    /** @brief Back the deprecated (mpiRank, nRanks) savers: those arguments must be this rank's
-     *  index in and the size of the file's communicator. Collective over it, so a mismatch on any
-     *  rank throws PerRankRankMismatch on every rank rather than leaving the others waiting. */
-    void checkLegacyRankArgs(const char *fn, const std::string &name, int mpiRank, int nRanks) const
-    {
-      const int rank = commRank(), size = commSize();
-      const int mine = (mpiRank != rank || nRanks != size) ? 1 : 0;
-      int any = mine;
-#ifdef HAVE_MPI
-      MPI_Allreduce(&mine, &any, 1, MPI_INT, MPI_MAX, mFile.getComm());
-#endif
-      if (any)
-        throw PerRankRankMismatch(std::string("FileSaverHDF5::") + fn + "('" + name + "', mpiRank, nRanks): " +
-                                  "rank and size come from the file communicator (setComm), and the arguments must "
-                                  "match it on every rank. This rank passed mpiRank=" + std::to_string(mpiRank) +
-                                  ", nRanks=" + std::to_string(nRanks) + " for communicator rank " +
-                                  std::to_string(rank) + " of " + std::to_string(size) +
-                                  (mine ? "." : " (fine here; another rank mismatched).") +
-                                  " Call the overload without mpiRank/nRanks.");
     }
 
     /** @brief Reject sparse limits that describe no dataset, before one is created for them.
