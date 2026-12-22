@@ -58,7 +58,7 @@ namespace TempLat
       std::vector<int> recvcounts(commSize);
       std::vector<int> displs(commSize);
 
-      MPI_Gather(&theSize, 1, MPI_INT, recvcounts, 1, MPI_INT, root, mComm);
+      MPI_Gather(&theSize, 1, MPI_INT, recvcounts.data(), 1, MPI_INT, root, mComm);
 
       std::vector<T> alldata;
 
