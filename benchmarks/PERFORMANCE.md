@@ -29,10 +29,13 @@ The fix (`parallel/devices/kokkos/`):
 - `foreach(name, LayoutStruct, functor)` — the overload every field assignment goes through — now
   dispatches on CPU over the **outer** `NDim-1` dimensions only (`getLocalKokkosOuterPolicy`), and
   walks the contiguous last dimension in a plain loop inside `KokkosNDLambdaWrapperInnerLoop`.
-- That inner loop carries `TEMPLAT_ASSUME_INDEPENDENT` (`#pragma GCC ivdep` / `clang loop
-  vectorize(assume_safety)`), which asserts what `foreach` already promises its callers: a functor
-  dispatched over the lattice is site-independent. Kernels that genuinely accumulate across sites
-  must say so with atomics (the radial projector does), and no vectorizer touches those.
+- That inner loop carries `TEMPLAT_ASSUME_INDEPENDENT` (`#pragma GCC ivdep`), which asserts what
+  `foreach` already promises its callers: a functor dispatched over the lattice is site-independent.
+  Kernels that genuinely accumulate across sites must say so with atomics (the radial projector
+  does), and no vectorizer touches those. On clang it is only a request, `clang loop
+  vectorize(enable)`: the asserting form, `assume_safety`, miscompiles kernels with a local array
+  indexed at run time (llvm/llvm-project#179272). The price is that in-place updates run scalar
+  there, because they always fail clang's run-time overlap check.
 - The GPU keeps the full-rank MDRange with the reversed access pattern — that is what gives coalesced
   access there, and it is untouched (`reverse_access_pattern == true` selects it).
 
