@@ -72,11 +72,16 @@ static_assert(false,
  * slower with no packed FP instruction in it at all. Kokkos has the same escape hatch
  * (KOKKOS_ENABLE_IVDEP_MDRANGE) but only ever defines it for the Intel compiler, so on GCC/Clang its
  * MDRange tile loops get nothing.
+ *
+ * On clang this is only a request to vectorize, not an assertion. The assertion, vectorize(assume_safety), also
+ * covers the kernel's own local variables: a local array indexed at run time (SpatialCoordinate::eval) stays in
+ * memory, in one stack slot shared by all iterations, and clang then gives every vector lane the value of the last
+ * one. With vectorize(enable) clang proves independence itself, or checks it at run time, or leaves the loop scalar.
  */
 #if defined(__INTEL_COMPILER) || defined(__INTEL_LLVM_COMPILER)
 #define TEMPLAT_ASSUME_INDEPENDENT _Pragma("ivdep")
 #elif defined(__clang__)
-#define TEMPLAT_ASSUME_INDEPENDENT _Pragma("clang loop vectorize(assume_safety)")
+#define TEMPLAT_ASSUME_INDEPENDENT _Pragma("clang loop vectorize(enable)")
 #elif defined(__GNUC__)
 #define TEMPLAT_ASSUME_INDEPENDENT _Pragma("GCC ivdep")
 #else
