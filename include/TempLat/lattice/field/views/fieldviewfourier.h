@@ -137,6 +137,9 @@ namespace TempLat
 
     template <typename... Args> void setZeroMode(const complex<T> &toSet)
     {
+      // A stored view may outlive a return to configuration space. May fire an FFT, so all ranks must do this.
+      mManager->confirmFourierSpace();
+
       // This is dimension-aware.
       device::IdxArray<NDim> global_coord{{}};
       device::IdxArray<NDim> mem_pos{{}};
@@ -147,7 +150,10 @@ namespace TempLat
           global_coord);
 
       // do this only if this process owns the zero mode!
-      if (owned) device::memory::setAtOnePoint(*this, mem_pos, toSet);
+      if (owned) {
+        device::memory::setAtOnePoint(*this, mem_pos, toSet);
+        mManager->flagHostMirrorOutdated();
+      }
     }
 
     std::string to_string() const { return mManager->getName() + "(k)"; }
