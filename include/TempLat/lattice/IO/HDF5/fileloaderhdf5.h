@@ -398,6 +398,10 @@ namespace TempLat
       constexpr size_t NDim = std::decay_t<decltype(*toolBox)>::NDim;
       using vType = typename GetGetReturnType<R>::type;
 
+      // The kernel below writes the configuration-space layout. May fire an FFT, so all ranks must do this.
+      r.getMemoryManager()->confirmConfigSpace();
+      r.getMemoryManager()->setGhostsAreStale();
+
       const auto geo = computeDenseBlockGeometry<NDim>(toolBox->mLayouts.getConfigSpaceStarts(), // Local mpi offset.
                                                        toolBox->mLayouts.getConfigSpaceSizes(),  // Local mpi sizes.
                                                        toolBox->mNGridPointsVec);
@@ -453,6 +457,7 @@ namespace TempLat
         };
         device::iteration::foreach<NDim>("LoadBlockBufferScattering", starts, extents, functor);
       }
+      r.getMemoryManager()->flagHostMirrorOutdated();
     }
 
   private:
