@@ -241,9 +241,48 @@ number of the row in 32 bits, the address in 64 bits, `data + sizeof(T) * k + ro
 limit: 2^32 rows per field component on one GPU, each smaller than 4 GiB. Beyond it the first field throws, and
 `-DTEMPLAT_64BIT_FIELD_INDEX=ON` brings the view back. CPU and HIP builds always use the view.
 
-Measured on an H100 against main at 9e583ec, minimum over all rounds. The timed code was a prototype; with nvcc
-12.8 `RowIndexedView` compiles to the same machine code (sm_90 and sm_80). Kicks at 384³ unless noted, the 2D to
-5D kernels with 60 million sites:
+All times below were measured on a single H100 against main at 9e583ec.
+
+**Complete programs**, built with `RowIndexedView` itself. MCInterface is a Monte Carlo program built on TempLat, here
+for SU(2)xU(1) with pure-gauge cooling. A sweep updates all fields once. The charge gates, which shorten a cooling step
+that changes the topological charge too much, are off, as in production. Minimum over four runs:
+
+| time per step, relative to the view | 64³ | 128³ | 192³ | 256³ |
+|---|---|---|---|---|
+| sweep | 0.99 | 0.97 | 0.97 | 0.97 |
+| Runge-Kutta cooling step with its measurement row | 0.93 | 0.87 | 0.85 | 0.81 |
+| super-time-step | 0.82 | 0.70 | 0.68 | 0.70 |
+
+The last row leaves out the ordinary steps that the program takes between super-time-steps. The gain of the sweep is not
+above the spread of the runs (main's plus the branch's) at 64³ and 192³. With the gates on, 64³ to 192³, the ratios are
+up to 0.035 lower and at most 0.01 higher; the gain of the sweep is then not above the spread at 128³. The results are
+bit-identical to main's in every comparison.
+
+CosmoLattice, time evolution without measurements, mean of four runs:
+
+| time per step, relative to the view | 128³ | 256³ | larger |
+|---|---|---|---|
+| scalar, leapfrog | 0.94 | 0.94 | 0.94 (768³) |
+| U(1), leapfrog | 0.92 | 0.89 | 0.89 (640³) |
+| U(1) with gravitational waves, velocity Verlet | | 0.88 | |
+| SU(2)xU(1), leapfrog | 0.85 | 0.83 | |
+| SU(2)xU(1), velocity Verlet | 0.84 | 0.83 | 0.83 (448³) |
+
+The gain of the scalar model at 128³ is not above the spread of the runs.
+
+The averages of the scalar and U(1) models are the same as main's in every printed digit; their spectra differ by up to
+1e-14, as between two runs of main. SU(2)xU(1) changes by rounding with the usual flags: averages by up to 3e-11 and
+spectra by up to 1e-10, with fluctuations measured against the mean square and magnetic fields against the electric
+ones, and without the SU(2) magnetic energy and spectrum and the Gauss law residuals. Relative to themselves the small
+magnetic spectra differ more, U(1) by up to 1e-5 and SU(2) by up to 1e-2 where they are above 1 % of their maximum. That
+is about as much as or less than main changes when it is compiled without fused multiply-adds. With `--fmad=false` on
+both sides the averages are the same in every printed digit (128³ and 256³), so the difference comes from which
+multiply-adds nvcc fuses. The axion-U(1) model crashes on main as well, so it was not timed, and its physics was
+compared only with `CUDA_LAUNCH_BLOCKING=1`, where it agrees up to rounding.
+
+**Kernels.** Minimum over all rounds. The timed code was a prototype; with nvcc 12.8 `RowIndexedView` compiles to the
+same machine code in the six benchmark programs (sm_90 and sm_80) and in MCInterface's kernels (sm_90). Kicks at 384³
+unless noted, the 2D to 5D kernels with 60 million sites:
 
 | kernel | time relative to the view |
 |---|---|
@@ -289,20 +328,25 @@ take 0.76, 0.83 and 0.93 on the same kick.
 `RowIndexedView` first had the same formula without the static helper function `at`. nvcc then added the two products
 before the pointer, and the 2D SU(2) kick compiled to 976 instructions and 255 registers instead of 630 and 46 (the
 view: 791 and 96). After any change there, compare the machine code of the kernels with that of the version before
-(`cuobjdump -sass`), and time them if it differs. The size matters as well: a field keeps the size of the view,
-because Kokkos chooses how to launch a kernel by the size of its functor.
+(`cuobjdump -sass`), and time them if it differs. With nvcc 12.9.1 and 13.4.1 (kicks and 2D to 5D kernels for sm_90,
+compiled but not timed) no kernel needs many more registers either, except the 2D scalar kick (30 -> 46, as with 12.8).
+The kernels whose code changes have about 30 % (kicks) and 19 % (2D to 5D) fewer instructions than with the view. The
+size matters as well: a field keeps the size of the view, because Kokkos chooses how to launch a kernel by the size of
+its functor.
 
 **Known gaps of the 64-bit form**, on every device that uses the view. `tuple_add_to_nth` returns a shifted index
 as `int`:
 
-- In a direction with more than 2^31 sites, shifted reads go to a wrong place.
-- A read shifted along every axis, such as `plaqBack` in 2D, reaches the view with `int` indices only, and Kokkos
-  computes the offset in the common type of the indices. It is wrong above 2^31 sites per component.
+- In a direction with more than 2^31 sites, one-step shifted reads go to a wrong place.
+- One-step shifts `shift(f, mu)` nested over every axis, as in `plaqBack` in 2D, reach the view with `int` indices
+  only, and Kokkos computes the offset in the common type of the indices. It is wrong above 2^31 sites per component.
+  `shift<1,1>(f)` keeps 64-bit indices and is right.
 
 The row index converts each index first and has neither problem. On CUDA, Kokkos' own loops are limited to 2^32
 sites per direction as well.
 
-Not measured yet: complete simulations, several GPUs, and other GPUs than the H100.
+Not measured: several GPUs, and other GPUs than the H100. With 4 MPI ranks on one GPU, the 76 unit tests that use fields
+have the same outcome as on main.
 
 ---
 

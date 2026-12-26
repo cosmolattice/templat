@@ -133,7 +133,7 @@ CUDA kernels number the rows of a field, i.e. the lines of sites along the last 
 ```bash
 cmake -DCUDA=ON -DTEMPLAT_64BIT_FIELD_INDEX=ON ..
 ```
-Field indices are then computed in 64 bits, which makes most kernels slower (see [benchmarks/PERFORMANCE.md](benchmarks/PERFORMANCE.md), section 6). This has limits as well: a direction can have at most 2^31 sites on one GPU, and expressions that shift a field along every direction at once, such as `plaqBack` in 2D, give wrong results if the field has more than 2^31 sites in total. The setting must be the same in the whole program; CMake applies it to every target that links to TempLat.
+Field indices are then computed in 64 bits, which makes most kernels slower (see [benchmarks/PERFORMANCE.md](benchmarks/PERFORMANCE.md), section 6). This has limits as well, ghost cells included: a direction can have at most 2^31 sites on one GPU, and one-step shifts `shift(f, mu)` nested over all directions, as in `plaqBack` in 2D, give wrong results if the field has more than 2^31 sites in total. `shift<1,1>(f)` is not affected. The setting must be the same in the whole program; CMake applies it to every target that links to TempLat.
 
 #### HIP
 
