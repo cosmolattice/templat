@@ -49,6 +49,7 @@
 #include "TempLat/parallel/mpi/cartesian/mpicartesianneighbours.h"
 #include "TempLat/parallel/mpi/cartesian/mpicartesianneighbourssingledimension.h"
 #include "TempLat/parallel/mpi/comm/exchange/mpiallreduce.h"
+#include "TempLat/parallel/mpi/comm/exchange/mpigather.h"
 #include "TempLat/parallel/mpi/comm/exchange/mpisendreceive.h"
 #include "TempLat/parallel/mpi/comm/mpicommreference.h"
 #include "TempLat/parallel/mpi/comm/mpidomainsplit.h"

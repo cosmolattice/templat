@@ -21,11 +21,8 @@ endfunction()
 file(GLOB_RECURSE test_sources "${CMAKE_CURRENT_SOURCE_DIR}/TempLat/*/*.cpp"
      "${CMAKE_CURRENT_SOURCE_DIR}/TempLat/*.cpp")
 
-foreach(fn ${test_sources})
-  get_filename_component(f_name ${fn} NAME)
-  string(REPLACE ".cpp" "" test_name "${f_name}")
-  set(target_name "test-${test_name}")
-
+# Build the test in source file fn as target_name and register it with ctest.
+function(register_templat_test target_name fn)
   add_templat_test(${target_name} ${CMAKE_CURRENT_SOURCE_DIR}/tddmain.cpp)
   target_sources(${target_name} PRIVATE ${fn})
   target_compile_definitions(${target_name} PUBLIC CHECKBOUNDS)
@@ -51,6 +48,28 @@ foreach(fn ${test_sources})
   endif()
 
   set_tests_properties(${target_name} PROPERTIES LABELS "${folder_labels}")
+endfunction()
+
+# Tests built a second time, as test-<name>-vectorized, on the opt-in vectorized
+# dispatch (benchmarks/PERFORMANCE.md, section 5). A kernel whose vector lanes
+# are mixed up compiles, vectorizes and conserves energy; only a site-by-site
+# test sees it, and the default build never runs that dispatch.
+set(Vectorized_dispatch_tests spatialcoordinate wavenumber shift su2shift
+                              radialprojector)
+
+foreach(fn ${test_sources})
+  get_filename_component(f_name ${fn} NAME)
+  string(REPLACE ".cpp" "" test_name "${f_name}")
+
+  register_templat_test("test-${test_name}" ${fn})
+
+  if(test_name IN_LIST Vectorized_dispatch_tests
+     AND NOT CUDA
+     AND NOT HIP)
+    register_templat_test("test-${test_name}-vectorized" ${fn})
+    target_compile_definitions("test-${test_name}-vectorized"
+                               PUBLIC TEMPLAT_VECTORIZED_MDRANGE)
+  endif()
 endforeach()
 
 file(GLOB_RECURSE TL_headers

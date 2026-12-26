@@ -59,7 +59,12 @@ namespace TempLat::device_kokkos::memory
 
   using Kokkos::subview;
 
+#ifdef TEMPLAT_SEPARATE_HOST_MIRROR
+  // Debug: give CPU builds a host mirror that does not alias the device memory, as on CUDA/HIP.
+  template <typename A> auto createMirrorView(const A &a) { return Kokkos::create_mirror(a); }
+#else
   template <typename A> auto createMirrorView(const A &a) { return Kokkos::create_mirror_view(a); }
+#endif
 
   template <typename OBJ, size_t NDim, typename T>
   void setAtOnePoint(OBJ &&obj, device_kokkos::IdxArray<NDim> pos, T val)

@@ -12,6 +12,7 @@
 #include "TempLat/util/exception.h"
 #include "TempLat/parallel/mpi/mpitypeconstants.h"
 #include "TempLat/parallel/mpi/comm/exchange/mpiallreduce.h"
+#include "TempLat/parallel/mpi/comm/exchange/mpigather.h"
 
 namespace TempLat
 {
@@ -25,19 +26,20 @@ namespace TempLat
    *
    * Unit test: ctest -R test-mpicommreference
    **/
-  class MPICommReference : public MPIAllReduce
+  class MPICommReference : public MPIAllReduce, public MPIGather
   {
   public:
     // Put public methods here. These should change very little over time.
     MPICommReference(MPI_Comm comm = MPI_COMM_WORLD)
-        : MPIAllReduce(comm), mComm(comm), mSize(getSizeForComm(comm)), mRank(getRankInComm(comm))
+      : MPIAllReduce(comm), MPIGather(comm), mComm(comm), mSize(getSizeForComm(comm)), mRank(getRankInComm(comm))
     {
       BookKeeper(mComm, true, false);
     }
 
     /** @brief Copy constructor: must implement this for the bookkeeping. */
     MPICommReference(const MPICommReference &other)
-        : MPIAllReduce(other.mComm), mComm(other.mComm), mSize(other.mSize), mRank(other.mRank)
+      : MPIAllReduce(other.mComm), MPIGather(other.mComm), mComm(other.mComm), mSize(other.mSize), mRank(other.mRank)
+
     {
       BookKeeper(mComm, true, false);
     }
@@ -59,6 +61,7 @@ namespace TempLat
       mRank = other.mRank;
       // Keep the base reducer pointed at the new comm; otherwise Allreduce runs on the stale communicator.
       MPIAllReduce::operator=(other);
+      MPIGather::operator=(other);
       BookKeeper(mComm, true, false);
       return *this;
     }

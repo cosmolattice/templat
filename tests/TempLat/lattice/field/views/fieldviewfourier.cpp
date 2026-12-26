@@ -39,6 +39,64 @@ namespace TempLat
     NDLoop<NDim>(a_host, [&](const auto &...idx) { same = same && AlmostEqual(a_host(idx...), x_host(idx...)); });
     tdd.verify(same);
 
+    // setZeroMode writes on the device. A host view taken earlier must neither hide the new value from the next
+    // host read, nor bring the old value back when it is pushed. On CPU the host mirror normally aliases the device
+    // memory, so there this only bites when compiled with -DTEMPLAT_SEPARATE_HOST_MIRROR.
+    {
+      const auto &layout = toolBox->mLayouts.getFourierSpaceLayout();
+      device::IdxArray<NDim> origin{{}};
+      device::IdxArray<NDim> pos{{}};
+      const bool owned = device::apply(
+          [&](const auto &...idx) { return layout.putMemoryIndexFromSpatialLocationInto(pos, idx...); }, origin);
+      const auto zeroModeIs = [&](const T expected) {
+        if (!owned) return true;
+        auto host = a.inFourierSpace().getLocalNDHostView();
+        return device::apply(
+            [&](const auto &...idx) {
+              return AlmostEqual(host(idx...).real(), expected) && AlmostEqual(host(idx...).imag(), T(0));
+            },
+            pos);
+      };
+
+      a.inFourierSpace() = value;
+      tdd.verify(zeroModeIs(value)); // brings the host mirror up to date
+      a.inFourierSpace().setZeroMode(complex<T>(2 * value, 0));
+      tdd.verify(zeroModeIs(2 * value));
+
+      a.inFourierSpace().setZeroMode(complex<T>(3 * value, 0));
+      a.inFourierSpace().getLocalNDHostView();
+      a.getMemoryManager()->pushHostView();
+      a.getMemoryManager()->flagHostMirrorOutdated(); // force a fresh copy of the device value
+      tdd.verify(zeroModeIs(3 * value));
+    }
+
+    // The same through an FFT: backends that work on the host (FFTW) start from the host mirror.
+    const auto constantIs = [&](Field<T, NDim> &f, const T expected) {
+      auto host = f.getLocalNDHostView();
+      bool allEqual = true;
+      NDLoop<NDim>(host,
+                   [&](const auto &...idx) { allEqual = allEqual && std::abs(host(idx...) - expected) < T(1e-4); });
+      return allEqual;
+    };
+    {
+      Field<T, NDim> c("c", toolBox);
+      c = T(3);
+      c.inFourierSpace().getLocalNDHostView();
+      c.inFourierSpace().setZeroMode(complex<T>(0, 0));
+      c.getMemoryManager()->confirmConfigSpace();
+      tdd.verify(constantIs(c, T(0)));
+    }
+
+    // A Fourier view that was stored before the field went back to configuration space.
+    {
+      Field<T, NDim> c("c", toolBox);
+      auto &ck = c.inFourierSpace();
+      c = T(3);
+      ck.setZeroMode(complex<T>(0, 0));
+      c.getMemoryManager()->confirmConfigSpace();
+      tdd.verify(constantIs(c, T(0)));
+    }
+
     /*device::Idx nGrid = 256, nGhost = 2;
 
     auto toolBox = MemoryToolBox::makeShared(3, nGrid, nGhost);

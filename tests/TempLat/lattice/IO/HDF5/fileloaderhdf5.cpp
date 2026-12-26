@@ -115,6 +115,47 @@ namespace TempLat
     const auto mtimeAfter = std::filesystem::last_write_time(filePath);
     tdd.verify(mtimeAfter == mtimeBefore, "Loading a file does not move its modification time");
 
+    // Loading replaces the field, whatever its state was before.
+    const auto loadInto = [&](Field<double, 3> &f) {
+      FileLoaderHDF5 fl;
+      fl.open(fileName);
+      fl.load(f);
+      fl.close();
+    };
+    const auto allAre = [](const auto &view, const double expected) {
+      bool allEqual = true;
+      for (size_t i = 0; i < view.extent(0); ++i)
+        for (size_t j = 0; j < view.extent(1); ++j)
+          for (size_t k = 0; k < view.extent(2); ++k)
+            allEqual = allEqual && AlmostEqual(view(i, j, k), expected);
+      return allEqual;
+    };
+    {
+      // On CPU the host mirror normally aliases the device memory: there this only bites when compiled with
+      // -DTEMPLAT_SEPARATE_HOST_MIRROR.
+      Field<double, 3> f("phi", toolBox);
+      f = 1.0;
+      f.getLocalNDHostView();
+      loadInto(f);
+      tdd.verify(allAre(f.getLocalNDHostView(), 17.5), "A host read after a load sees the loaded field");
+    }
+    {
+      Field<double, 3> f("phi", toolBox);
+      f = 1.0;
+      f.getMemoryManager()->confirmGhostsUpToDate();
+      loadInto(f);
+      f.getMemoryManager()->confirmGhostsUpToDate();
+      tdd.verify(allAre(f.getFullNDHostView(), 17.5), "Ghosts are refreshed after a load");
+    }
+    {
+      Field<double, 3> f("phi", toolBox);
+      f = 1.0;
+      f.inFourierSpace();
+      loadInto(f);
+      f.getMemoryManager()->confirmConfigSpace();
+      tdd.verify(allAre(f.getLocalNDHostView(), 17.5), "Loading into a field in Fourier space");
+    }
+
     barrier();
     if (amIRoot()) {
       std::filesystem::permissions(filePath, std::filesystem::perms::owner_write,
