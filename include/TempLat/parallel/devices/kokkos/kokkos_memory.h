@@ -11,6 +11,7 @@
 
 #include "TempLat/parallel/devices/kokkos/kokkos.h"
 #include "TempLat/parallel/devices/kokkos/kokkos_internal.h"
+#include "TempLat/parallel/devices/kokkos/kokkos_rowindexedview.h"
 
 #include <Kokkos_Core.hpp>
 #include <sstream>
@@ -40,6 +41,21 @@ namespace TempLat::device_kokkos::memory
                    DefaultHostExecutionSpace, // Choice between GPU and CPU
                    Kokkos::MemoryTraits<Kokkos::Unmanaged> // No allocation: Attach to existing memory
                    >;
+
+  /** @brief What expressions access a field in configuration space through, constructed from its NDViewUnmanaged: on
+   *  CUDA a RowIndexedView, else the view itself. TEMPLAT_64BIT_FIELD_INDEX selects the view on CUDA too, for lattices
+   *  beyond the limits of RowIndexedView; so do Kokkos' bounds checks, which only the view has. Assignments write their
+   *  target through the view in every case.
+   *
+   *  Define TEMPLAT_64BIT_FIELD_INDEX for the whole program or not at all, as the CMake option does. A Field has the
+   *  same size either way, so object files that differ in it link, and then misread each other's fields. */
+#if defined(KOKKOS_ENABLE_CUDA) && !defined(TEMPLAT_64BIT_FIELD_INDEX) && !defined(KOKKOS_ENABLE_DEBUG_BOUNDS_CHECK)
+  template <typename T, size_t NDim>
+  using FieldAccess =
+      std::conditional_t<(NDim > 1), RowIndexedView<NDViewUnmanaged<T, NDim>>, NDViewUnmanaged<T, NDim>>;
+#else
+  template <typename T, size_t NDim> using FieldAccess = NDViewUnmanaged<T, NDim>;
+#endif
 
   using Kokkos::subview;
 

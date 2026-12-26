@@ -43,6 +43,7 @@ static_assert(false, "No DEVICE_CLASS_LAMBDA defined.");
 
 namespace TempLat::device::memory
 {
+  using export_device_namespace::memory::FieldAccess;
   using export_device_namespace::memory::NDView;
   using export_device_namespace::memory::NDViewUnmanaged;
   using export_device_namespace::memory::NDViewUnmanagedHost;

@@ -48,14 +48,21 @@ namespace TempLat
       initFromToolBox(pToolBox);
     }
 
-    auto getView() const { return mView; }
+    /** @brief The Kokkos view of the field's memory, ghosts included. */
+    auto getView() const
+    {
+      if constexpr (std::is_same_v<device::memory::FieldAccess<T, NDim>, device::memory::NDViewUnmanaged<T, NDim>>)
+        return mAccess;
+      else
+        return mManager->getNDView(memorySizes);
+    }
 
     /** @brief Assigns g. If g reads this field at neighbouring sites, a plane-by-plane sweep keeps those reads
      *  on the old values, see assignViews. */
     template <typename R> void assign(R &&g)
     {
       const GhostReach targetReach = onBeforeAssignment(g);
-      assignViews("ConfigViewAssign", device::array<decltype(mView), 1>{mView}, g, mLayout, targetReach,
+      assignViews("ConfigViewAssign", device::array<decltype(getView()), 1>{getView()}, g, mLayout, targetReach,
                   toolBox()->mSweepBuffer);
 
       mManager->setGhostsAreStale();
@@ -75,7 +82,7 @@ namespace TempLat
       requires IsVariadicNDIndex<NDim, IDX...>
     DEVICE_INLINE_FUNCTION T &getSet(IDX &&...idx) const
     {
-      return mView(idx...);
+      return mAccess(idx...);
     }
 
     inline void confirmSpace(const LayoutStruct<NDim> &newLayout, const SpaceStateType &spaceType) const
@@ -112,7 +119,7 @@ namespace TempLat
       requires IsVariadicNDIndex<NDim, IDX...>
     DEVICE_INLINE_FUNCTION auto eval(const IDX &...idx) const
     {
-      return mView(idx...);
+      return mAccess(idx...);
     }
 
     /** @brief Prepares the right-hand side g for evaluation, see prepareAssignment. */
@@ -144,14 +151,14 @@ namespace TempLat
         localSlicing[d] = std::make_pair(nGhosts, nGhosts + localSizes[d]);
       }
 
-      mView = mManager->getNDView(memorySizes);
+      mAccess = device::memory::FieldAccess<T, NDim>(mManager->getNDView(memorySizes));
     }
 
     LayoutStruct<NDim> mLayout;
 
-    // mView is the only member device kernels read. Expression nodes copy their operands by value, so every
+    // mAccess is the only member device kernels read. Expression nodes copy their operands by value, so every
     // further member enlarges every node; keep host-side state in the memory manager.
-    device::memory::NDViewUnmanaged<T, NDim> mView;
+    device::memory::FieldAccess<T, NDim> mAccess;
 
     device::IdxArray<NDim> memorySizes;
     device::array<std::pair<device::Idx, device::Idx>, NDim> localSlicing;
