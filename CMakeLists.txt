@@ -17,7 +17,9 @@
 # the compiler for better performance. Default: ON on non-Darwin systems, OFF on
 # Darwin (macOS) - KOKKOSFFT: compile TempLat with KokkosFFT support for
 # single-node GPU FFTs. Default: ON when CUDA or HIP support is enabled, OFF
-# otherwise
+# otherwise - TEMPLAT_64BIT_FIELD_INDEX: compute field indices in 64 bits in CUDA
+# kernels, for lattices beyond the limits of the faster 32-bit row index.
+# Default: OFF
 #
 # ##############################################################################
 
@@ -53,6 +55,11 @@ option(PTHREADS "Enable pthreads support" OFF)
 option(NOTHREADING "Disable threading" OFF)
 
 option(FLOAT "Enable single-precision (float) FFTW support" OFF)
+
+option(
+  TEMPLAT_64BIT_FIELD_INDEX
+  "CUDA: 64-bit field indices, slower in most kernels. For fields with more than 2^32 rows, or rows of 4 GiB or more"
+  OFF)
 
 set(DEVICE_PROVIDER
     "Kokkos"
@@ -178,6 +185,10 @@ elseif(PARAFAFT)
     WARNING
       "ParaFaFT requires MPI. ParaFaFT will not be enabled since MPI was not enabled."
   )
+endif()
+
+if(TEMPLAT_64BIT_FIELD_INDEX)
+  target_compile_definitions(TempLat INTERFACE TEMPLAT_64BIT_FIELD_INDEX)
 endif()
 
 target_include_directories(

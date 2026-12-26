@@ -129,6 +129,12 @@ cmake -DCUDA=ON ..
 ```
 Specifying the architecture is optional for CUDA, as Kokkos can usually detect it correctly. However, if you want to specify it manually, you can do so by passing the appropriate flag to Kokkos as described in the section [Offline compilation (Kokkos)](#offline-compilation-kokkos) below.
 
+CUDA kernels number the rows of a field, i.e. the lines of sites along the last direction, in 32 bits. On one GPU a field component can therefore have at most 2^32 rows, each smaller than 4 GiB (5.4e8 sites in double precision), ghost cells included. The number of sites is not limited: 1700^3 and 256^4 are fine, and only extreme shapes such as 65536 x 65536 x 1 reach the limit. TempLat throws an error for them. To use such a lattice, configure with
+```bash
+cmake -DCUDA=ON -DTEMPLAT_64BIT_FIELD_INDEX=ON ..
+```
+Field indices are then computed in 64 bits, which makes most kernels slower (see [benchmarks/PERFORMANCE.md](benchmarks/PERFORMANCE.md), section 6). This has limits as well: a direction can have at most 2^31 sites on one GPU, and expressions that shift a field along every direction at once, such as `plaqBack` in 2D, give wrong results if the field has more than 2^31 sites in total. The setting must be the same in the whole program; CMake applies it to every target that links to TempLat.
+
 #### HIP
 
 Using AMD GPUs requires that you have the ROCm toolkit installed on your machine, or loaded as a module on your cluster.
@@ -186,6 +192,7 @@ All custom CMake flags can be passed when configuring the user project, e.g. `cm
 | `NATIVE`           | Pass `--march=native` to compiler  | `ON` (non-macOS), `OFF` (macOS)        |
 | `KOKKOSFFT`        | KokkosFFT for single-node GPU FFTs | `ON` when CUDA/HIP enabled, else `OFF` |
 | `PARAFAFT_CUFFTMP` | cuFFTMp backend inside ParaFaFT    | `OFF`                                  |
+| `TEMPLAT_64BIT_FIELD_INDEX` | 64-bit field indices in CUDA kernels, see [CUDA](#cuda) | `OFF` |
 
 ### Runtime Environment Variables
 
